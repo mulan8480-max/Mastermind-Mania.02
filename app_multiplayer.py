@@ -1,226 +1,183 @@
 import streamlit as st
+import random
 from streamlit_autorefresh import st_autorefresh
 
-# 1. Trigger automatic refresh every 2 seconds to keep both screens in sync
+# 1. Trigger automatic background refresh every 2 seconds to keep devices synced
 st_autorefresh(interval=2000, key="gamerefresh")
 
 st.title("🧩 Mastermind Mania")
 st.caption("A 2-Player Split-Screen Code Cracking Game")
 
-# 2. Setup Global Server Memory (Supports multiple independent rooms)
+# 2. Setup Global Server Memory (Persists across devices)
 @st.cache_resource(validate=None)
 def get_global_server():
-    return {}  # Holds multiple rooms: { "ROOM_XYZ": { game_data } }
+    return {} 
 
 server = get_global_server()
 
-# Room Selection Sidebar
+# --- SIDEBAR: MATCHMAKING & IDENTITY (Separated from the main screen!) ---
 st.sidebar.header("🚪 Matchmaking")
-room_id = st.sidebar.text_input("Room Code:", value="LOBBY").strip().upper()
 
-# Initialize room if it doesn't exist yet
+# Room input is completely isolated here in the sidebar
+room_id = st.sidebar.text_input("Enter Room Code to Join:", value="Lobby").strip()
+
+# Initialize the room state inside server memory if it's completely new
 if room_id not in server:
     server[room_id] = {
-        "p1_active": False,
-        "p2_active": False,
-        "p1_secret": None,   # Set by P1, guessed by P2
-        "p2_secret": None,   # Set by P2, guessed by P1
-        "p1_guesses": [],    # P1's attempts to crack P2's code
-        "p2_guesses": [],    # P2's attempts to crack P1's code
-        "turn": "Player 1",  # Alternating turns
+        "p1_name": "Player 1",
+        "p2_name": "Player 2",
+        "p1_secret": None,
+        "p2_secret": None,
+        "p1_guesses": [],
+        "p2_guesses": [],
+        "turn": "Setup",
         "winner": None
     }
 
 game = server[room_id]
 
-# 3. Setup Local Browser Memory (Unique to each player's tab, scoped by room)
-role_key = f"role_{room_id}"
-if role_key not in st.session_state:
-    st.session_state[role_key] = None
+st.sidebar.markdown("---")
+st.sidebar.header("👤 Your Identity")
+st.sidebar.info(f"Connected to Room: **{room_id}**")
 
-# --- PHASE 1: CHOOSE PLAYER ROLE ---
-if not st.session_state[role_key]:
-    st.subheader(f"Join Room: **{room_id}**")
-    st.write("Select your role to join the match:")
+# Identity toggle determines what you are allowed to see on the main screen
+my_role = st.sidebar.radio("Who are you?", ["Observer", "Player 1", "Player 2"])
+
+# Customize names based on selected role
+if my_role == "Player 1":
+    game["p1_name"] = st.sidebar.text_input("Edit Your Name (P1):", value=game["p1_name"])
+elif my_role == "Player 2":
+    game["p2_name"] = st.sidebar.text_input("Edit Your Name (P2):", value=game["p2_name"])
+
+
+# Helper function to calculate Bulls and Cows
+def get_bulls_and_cows(secret, guess):
+    bulls = sum(1 for s, g in zip(secret, guess) if s == g)
+    cows = sum(1 for g in guess if g in secret) - bulls
+    return bulls, cows
+
+
+# --- MAIN SCREEN PHASE 1: SECRET SETUP ---
+if game["turn"] == "Setup":
+    st.subheader("🔒 Step 1: Set Your Secret Codes")
+    st.warning("⚠️ Never share your screen! Choose your Identity in the sidebar before entering your code.")
+
     col1, col2 = st.columns(2)
-    
+
+    # --- PLAYER 1 CONTAINER ---
     with col1:
-        if st.button("Join as Player 1", disabled=game["p1_active"]):
-            game["p1_active"] = True
-            st.session_state[role_key] = "Player 1"
-            st.rerun()
-            
+        st.markdown(f"### 🔴 {game['p1_name']}")
+        if game["p1_secret"] is not None:
+            st.success("✅ Code safely locked!")
+        elif my_role == "Player 1":
+            # Real secret input box (uses password type to hide inputs)
+            p1_input = st.text_input("Create your secret 5-digit code:", type="password", key="p1_set_input")
+            if st.button("Lock Code (P1)", key="p1_lock_btn"):
+                if len(p1_input) == 5 and len(set(p1_input)) == 5 and p1_input.isdigit():
+                    game["p1_secret"] = p1_input
+                    st.success("Locked!")
+                    st.rerun()
+                else:
+                    st.error("Must be 5 unique digits!")
+        else:
+            st.caption("⏳ Waiting for Player 1 to lock their code...")
+
+    # --- PLAYER 2 CONTAINER ---
     with col2:
-        if st.button("Join as Player 2", disabled=game["p2_active"]):
-            game["p2_active"] = True
-            st.session_state[role_key] = "Player 2"
-            st.rerun()
-            
-    if st.button("🔄 Reset Current Room (If game gets stuck)"):
-        server.pop(room_id, None)
-        st.rerun()
-    st.stop()
-
-# Display current user role
-my_role = st.session_state[role_key]
-st.sidebar.success(f"Logged in as: **{my_role}**")
-st.sidebar.info(f"📍 Room: **{room_id}**")
-
-# --- PHASE 2: SECRET CODE SETUP ---
-opponent_role = "Player 2" if my_role == "Player 1" else "Player 1"
-
-my_secret_key = "p1_secret" if my_role == "Player 1" else "p2_secret"
-opp_secret_key = "p2_secret" if my_role == "Player 1" else "p1_secret"
-
-if not game[my_secret_key]:
-    st.subheader("🔒 Set Your Secret Code")
-    secret_input = st.text_input(
-        "Enter a 5-digit secret code for your opponent to guess:", 
-        type="password", 
-        max_chars=5,
-        key="secret_input_field"
-    )
-    if st.button("Lock Code"):
-        if len(secret_input) == 5 and secret_input.isdigit():
-            game[my_secret_key] = secret_input
-            st.rerun()
+        st.markdown(f"### 🔵 {game['p2_name']}")
+        if game["p2_secret"] is not None:
+            st.success("✅ Code safely locked!")
+        elif my_role == "Player 2":
+            # Completely separate input box for player 2
+            p2_input = st.text_input("Create your secret 5-digit code:", type="password", key="p2_set_input")
+            if st.button("Lock Code (P2)", key="p2_lock_btn"):
+                if len(p2_input) == 5 and len(set(p2_input)) == 5 and p2_input.isdigit():
+                    game["p2_secret"] = p2_input
+                    st.success("Locked!")
+                    st.rerun()
+                else:
+                    st.error("Must be 5 unique digits!")
         else:
-            st.error("Please enter exactly 5 numbers!")
-    st.stop()
+            st.caption("⏳ Waiting for Player 2 to lock their code...")
 
-# Wait for opponent to lock code
-if not game[opp_secret_key]:
-    st.info(f"⌛ Waiting for {opponent_role} to lock in their secret code...")
-    st.stop()
+    # Advance automatically once both codes are set in memory
+    if game["p1_secret"] and game["p2_secret"]:
+        game["turn"] = "Player 1"
+        st.rerun()
 
 
-# --- HELPER FUNCTION: MASTERMIND LOGIC ---
-def calculate_feedback(guess, secret):
-    """Calculates exact matches (bulls) and partial matches (cows)."""
-    exact = sum(1 for g, s in zip(guess, secret) if g == s)
+# --- MAIN SCREEN PHASE 2: ACTIVE GAME ---
+else:
+    st.subheader("🎯 Step 2: Crack the Codes!")
     
-    guess_rem = [g for g, s in zip(guess, secret) if g != s]
-    secret_rem = [s for g, s in zip(guess, secret) if g != s]
-    
-    partial = 0
-    for digit in guess_rem:
-        if digit in secret_rem:
-            partial += 1
-            secret_rem.remove(digit)
-            
-    return exact, partial
-
-
-# --- PHASE 3: THE GAMEPLAY LOOP ---
-st.subheader("🎯 Crack the Code!")
-
-# Calculate total tries used by each player
-p1_tries = len(game["p1_guesses"])
-p2_tries = len(game["p2_guesses"])
-
-# Check Game-Over Conditions
-if game["winner"]:
-    if game["winner"] == my_role:
+    if game["winner"]:
         st.balloons()
-        st.success("🎉 You cracked the code first! You win Mastermind Mania!")
+        st.success(f"🎉 GAME OVER! {game['winner']} has won the game!")
     else:
-        st.error(f"💀 {game['winner']} cracked your code first! You lose.")
-    
-    if st.button("Play Again (Reset Room)"):
-        server.pop(room_id, None)
-        st.session_state[role_key] = None
+        current_turn_name = game["p1_name"] if game["turn"] == "Player 1" else game["p2_name"]
+        st.info(f"⏳ Turn: **{current_turn_name}**")
+
+    col1, col2 = st.columns(2)
+
+    # --- P1 BOARD (Guessing P2's secret) ---
+    with col1:
+        st.markdown(f"### 🔴 {game['p1_name']}'s Board")
+        if not game["winner"] and my_role == "Player 1" and game["turn"] == "Player 1":
+            p1_guess = st.text_input("Guess P2's 5-digit code:", max_chars=5, key="p1_battle_guess")
+            if st.button("Submit Guess (P1)", key="p1_sub_btn"):
+                if len(p1_guess) == 5 and len(set(p1_guess)) == 5 and p1_guess.isdigit():
+                    b, c = get_bulls_and_cows(game["p2_secret"], p1_guess)
+                    game["p1_guesses"].append((p1_guess, b, c))
+                    if b == 5:
+                        game["winner"] = game["p1_name"]
+                    else:
+                        game["turn"] = "Player 2"
+                    st.rerun()
+                else:
+                    st.error("Enter 5 unique digits!")
+        elif game["turn"] == "Player 2" and not game["winner"]:
+            st.caption("Waiting for opponent...")
+
+        if game["p1_guesses"]:
+            st.markdown("**History:**")
+            for g, b, c in reversed(game['p1_guesses']):
+                st.write(f"🔢 `{g}` ➡️ 🐂 **{b}** | 🐄 **{c}**")
+
+    # --- P2 BOARD (Guessing P1's secret) ---
+    with col2:
+        st.markdown(f"### 🔵 {game['p2_name']}'s Board")
+        if not game["winner"] and my_role == "Player 2" and game["turn"] == "Player 2":
+            p2_guess = st.text_input("Guess P1's 5-digit code:", max_chars=5, key="p2_battle_guess")
+            if st.button("Submit Guess (P2)", key="p2_sub_btn"):
+                if len(p2_guess) == 5 and len(set(p2_guess)) == 5 and p2_guess.isdigit():
+                    b, c = get_bulls_and_cows(game["p1_secret"], p2_guess)
+                    game["p2_guesses"].append((p2_guess, b, c))
+                    if b == 5:
+                        game["winner"] = game["p2_name"]
+                    else:
+                        game["turn"] = "Player 1"
+                    st.rerun()
+                else:
+                    st.error("Enter 5 unique digits!")
+        elif game["turn"] == "Player 1" and not game["winner"]:
+            st.caption("Waiting for opponent...")
+
+        if game["p2_guesses"]:
+            st.markdown("**History:**")
+            for g, b, c in reversed(game['p2_guesses']):
+                st.write(f"🔢 `{g}` ➡️ 🐂 **{b}** | 🐄 **{c}**")
+
+    # Master Reset Button
+    st.markdown("---")
+    if st.button("🔄 Reset Room"):
+        server[room_id] = {
+            "p1_name": game["p1_name"],
+            "p2_name": game["p2_name"],
+            "p1_secret": None,
+            "p2_secret": None,
+            "p1_guesses": [],
+            "p2_guesses": [],
+            "turn": "Setup",
+            "winner": None
+        }
         st.rerun()
-    st.stop()
-
-# Out of tries check
-elif p1_tries >= 12 and p2_tries >= 12:
-    st.warning("💥 GAME OVER! Both players ran out of their 12 tries!")
-    st.info(f"Player 1's secret code was: `{game['p1_secret']}`")
-    st.info(f"Player 2's secret code was: `{game['p2_secret']}`")
-    
-    if st.button("Try Again (Reset Room)"):
-        server.pop(room_id, None)
-        st.session_state[role_key] = None
-        st.rerun()
-    st.stop()
-
-my_tries = p1_tries if my_role == "Player 1" else p2_tries
-tries_left = 12 - my_tries
-
-# Display current try status
-if tries_left > 0:
-    st.sidebar.metric(label="Tries Remaining", value=f"{tries_left} / 12")
-else:
-    st.sidebar.error("❌ Out of tries!")
-
-# Active Turn Logic
-my_turn = game["turn"] == my_role
-target_secret = game[opp_secret_key]
-
-if my_turn and tries_left > 0:
-    st.warning("👉 It is YOUR turn to guess!")
-elif my_turn and tries_left <= 0:
-    st.info(f"⌛ Out of tries. Waiting for {opponent_role} to finish their remaining attempts...")
-else:
-    st.info(f"⏳ Waiting for {opponent_role} to make their move...")
-
-# Guess Input Form
-with st.form("guess_form", clear_on_submit=True):
-    guess_input = st.text_input("Enter your 5-digit guess:", max_chars=5, placeholder="e.g., 12345")
-    submit_guess = st.form_submit_button("Submit Guess", disabled=not my_turn or tries_left <= 0)
-
-if submit_guess and my_turn:
-    if len(guess_input) == 5 and guess_input.isdigit():
-        exact, partial = calculate_feedback(guess_input, target_secret)
-        
-        # Save guess record to global memory
-        record = {"guess": guess_input, "exact": exact, "partial": partial}
-        if my_role == "Player 1":
-            game["p1_guesses"].append(record)
-            p1_tries += 1  
-        else:
-            game["p2_guesses"].append(record)
-            p2_tries += 1  
-            
-        # Check Win Condition
-        if exact == 5:
-            game["winner"] = my_role
-        else:
-            # Alternating turn logic that accounts for someone being out of tries
-            opp_tries = p2_tries if my_role == "Player 1" else p1_tries
-            opp_tries_left = 12 - opp_tries
-            
-            if opp_tries_left > 0:
-                game["turn"] = opponent_role
-            else:
-                game["turn"] = my_role  
-            
-        st.rerun()
-    else:
-        st.error("Guess must be exactly 5 digits.")
-
-# --- PHASE 4: DISPLAY HISTORY SIDE-BY-SIDE ---
-col_left, col_right = st.columns(2)
-
-with col_left:
-    st.write("**Your Guesses:**")
-    my_display_list = game["p1_guesses" if my_role == "Player 1" else "p2_guesses"]
-    for idx, g in enumerate(reversed(my_display_list)):
-        st.write(f"• `{g['guess']}` ➡️ **Exact:** {g['exact']} | **Partial:** {g['partial']}")
-
-with col_right:
-    st.write(f"**{opponent_role}'s Progress:**")
-    opp_list = game["p2_guesses" if my_role == "Player 1" else "p1_guesses"]
-    st.write(f"Opponent has made **{len(opp_list)}** attempts.")
-    if opp_list:
-        last_g = opp_list[-1]
-        st.caption(f"Last feedback: Exact: {last_g['exact']}, Partial: {last_g['partial']}")
-
-# Leave Room Action
-if st.sidebar.button("🚪 Leave Current Room"):
-    if my_role == "Player 1":
-        game["p1_active"] = False
-    else:
-        game["p2_active"] = False
-    st.session_state[role_key] = None
-    st.rerun()
